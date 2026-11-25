@@ -6164,6 +6164,7 @@ private extension SettingsStore {
         static let spokenSendImmediatelyEnabled = "SpokenSendImmediatelyEnabled"
         static let spokenSendPhrase = "SpokenSendPhrase"
         static let spokenSendKey = "SpokenSendKey"
+        static let enterStopsAndSendsEnabled = "EnterStopsAndSendsEnabled"
         static let reliablePasteMigrationV1 = "TextInsertionModeMigratedToReliablePasteV1"
         static let autoUpdateCheckEnabled = UpdateKeys.autoUpdateCheckEnabled
         static let showUpdatePopups = UpdateKeys.showUpdatePopups
@@ -6372,6 +6373,16 @@ extension SettingsStore {
         set {
             objectWillChange.send()
             self.defaults.set(newValue.rawValue, forKey: Keys.spokenSendKey)
+        }
+    }
+
+    /// Pressing plain Return/Enter while dictating stops the recording, inserts the
+    /// transcript, then presses Enter in the target app.
+    var enterStopsAndSendsEnabled: Bool {
+        get { self.defaults.object(forKey: Keys.enterStopsAndSendsEnabled) as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            self.defaults.set(newValue, forKey: Keys.enterStopsAndSendsEnabled)
         }
     }
 

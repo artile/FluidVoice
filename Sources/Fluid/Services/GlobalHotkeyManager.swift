@@ -308,6 +308,12 @@ final class GlobalHotkeyManager: NSObject {
     private var shortcutCaptureHandler: ((NSEvent) -> NSEvent?)?
     private let isSessionLockedProvider: () -> Bool
     private var cancelCallback: (() -> CancelHandlingResult)?
+    /// Asked on a plain Return/Enter key-down while recording. Returns true when the
+    /// app accepted the key as "stop, insert, then press Enter" for this recording.
+    private var enterStopSendCallback: (() -> Bool)?
+    /// The Return/Enter key whose down started an Enter stop-and-send; its repeats and
+    /// release are swallowed so no stray Return reaches the target app before the text.
+    private var swallowedEnterStopSendKeyCode: UInt16?
     private var meetingRecordingCallback: (() -> Void)?
     private var meetingShortcutPressedKey: UInt16?
     private var pasteLastTranscriptionCallback: (() -> Void)?
@@ -1278,6 +1284,7 @@ final class GlobalHotkeyManager: NSObject {
         if self.handleMeetingRecordingShortcut(type: type, keyCode: keyCode, modifiers: eventModifiers, isAutorepeat: isAutorepeat) {
             return nil
         }
+        if self.handleEnterStopSendKey(type: type, keyCode: keyCode, modifiers: eventModifiers, isAutorepeat: isAutorepeat) { return nil }
 
         switch type {
         case .keyDown:
@@ -2873,6 +2880,49 @@ extension GlobalHotkeyManager {
 extension GlobalHotkeyManager {
     func setCancelCallback(_ callback: @escaping () -> CancelHandlingResult) {
         self.cancelCallback = callback
+    }
+
+    func setEnterStopSendCallback(_ callback: @escaping () -> Bool) {
+        self.enterStopSendCallback = callback
+    }
+
+    /// Return (36) and keypad Enter (76) with no Command, Option, Control or Shift.
+    /// Function is allowed: fn+Return on laptop keyboards produces keypad Enter.
+    nonisolated static func isEnterStopSendKey(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard keyCode == 36 || keyCode == 76 else { return false }
+        return modifiers.isDisjoint(with: [.command, .option, .control, .shift])
+    }
+
+    /// Plain Enter during a dictation recording stops it like the stop hotkey and asks the
+    /// app to press Enter after the text is inserted. Returns true when the key is consumed.
+    private func handleEnterStopSendKey(type: CGEventType, keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isAutorepeat: Bool) -> Bool {
+        if type == .keyUp, self.swallowedEnterStopSendKeyCode == keyCode {
+            self.swallowedEnterStopSendKeyCode = nil
+            return true
+        }
+        guard type == .keyDown else { return false }
+        if isAutorepeat {
+            // Repeats of the Enter that already stopped the recording must not reach the app.
+            return self.swallowedEnterStopSendKeyCode == keyCode
+        }
+        // A fresh key-down ends any earlier swallowed press, even if its key-up was missed.
+        self.swallowedEnterStopSendKeyCode = nil
+        guard Self.isEnterStopSendKey(keyCode: keyCode, modifiers: modifiers) else { return false }
+        guard SettingsStore.shared.enterStopsAndSendsEnabled,
+              self.asrService.isRunning,
+              !self.isProcessingStop,
+              !self.asrService.isDictionaryTrainingCaptureActive,
+              self.isDictateRecordingProvider?() == true,
+              self.isPromptModeRecordingProvider?() != true,
+              self.isCommandRecordingProvider?() != true,
+              self.isRewriteRecordingProvider?() != true,
+              self.enterStopSendCallback?() == true
+        else { return false }
+
+        DebugLogger.shared.info("Enter pressed during dictation - stopping and sending", source: "GlobalHotkeyManager")
+        self.swallowedEnterStopSendKeyCode = keyCode
+        self.stopRecordingIfNeeded()
+        return true
     }
 
     func setPasteLastTranscriptionCallback(_ callback: @escaping () -> Void) {

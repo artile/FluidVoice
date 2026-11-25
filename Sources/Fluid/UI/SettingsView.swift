@@ -778,6 +778,16 @@ struct SettingsView: View {
                                         Divider().opacity(0.2)
 
                                         self.optionToggleRow(
+                                            title: "Enter Stops and Sends",
+                                            description: "Press Enter while dictating to stop, insert the text, then press Enter in the app.",
+                                            isOn: Binding(
+                                                get: { self.settings.enterStopsAndSendsEnabled },
+                                                set: { self.settings.enterStopsAndSendsEnabled = $0 }
+                                            )
+                                        )
+                                        Divider().opacity(0.2)
+
+                                        self.optionToggleRow(
                                             title: "Save Transcription History",
                                             description: "Save transcriptions for stats tracking. Disable for privacy.",
                                             isOn: Binding(

@@ -382,6 +382,8 @@ struct ContentView: View {
     @State private var spokenSendCountdownStartedAt: TimeInterval?
     @State private var spokenSendLastVoiceActivityAt: TimeInterval = 0
     @State private var spokenSendVoiceActivityCancellable: AnyCancellable?
+    /// Set when plain Enter stopped the current dictation; the stop path then presses Enter after insertion.
+    @State private var enterStopSendRequested = false
 
     private var isRecordingAnyShortcutCapture: Bool {
         self.activeShortcutRecordingTarget != nil
@@ -2448,6 +2450,7 @@ struct ContentView: View {
         toggleStopRequestedAt: TimeInterval?,
         preserveTranscriptOnClipboard: Bool,
         stopSnapshot: DictationStopSnapshot? = nil,
+        sendKey: SettingsStore.SpokenSendKey? = nil,
         isOutputValid: @escaping @MainActor () -> Bool = { true }
     ) async -> TypingService.DeliveryOutcome {
         let sendsExistingDraft = outputPlan.plainText.isEmpty
@@ -2456,7 +2459,7 @@ struct ContentView: View {
             preferredTargetPID: targetPID,
             textReadyAt: textReadyAt,
             toggleStopRequestedAt: toggleStopRequestedAt,
-            postInsertionKey: self.settings.spokenSendKey,
+            postInsertionKey: sendKey ?? self.settings.spokenSendKey,
             requiredFocusTarget: stopSnapshot == nil ? self.recordingFocusTarget : stopSnapshot?.focusTarget,
             preserveTranscriptOnClipboard: preserveTranscriptOnClipboard,
             isOutputValid: isOutputValid
@@ -3148,13 +3151,17 @@ struct ContentView: View {
         let promptOverride = self.promptModeOverrideText
         let promptTest = DictationPromptTestCoordinator.shared
         let promptTestSessionID = promptTest.isActive ? promptTest.sessionID : nil
+        // Enter stop-and-send applies only to plain dictation that delivers text.
+        let enterSendRequested = self.enterStopSendRequested && route.deliversText && modeAtStop == .dictate
+            && !wasRewriteMode && !wasCommandMode && !promptTest.isActive
+        self.enterStopSendRequested = false
         var stopSnapshot = route.savesHistory && !wasRewriteMode && !wasCommandMode && !promptTest.isActive
             ? self.captureDictationStopSnapshot(slot: activeDictationSlot ?? .primary) : nil
         let shouldUseAIOnStop = stopSnapshot?.usesAI ?? activeDictationSlot.map {
             DictationAIPostProcessingGate.isConfigured(for: $0, appBundleID: self.recordingAppInfo?.bundleId)
         } ?? DictationAIPostProcessingGate.isConfigured(for: .primary, appBundleID: self.recordingAppInfo?.bundleId)
         let shouldHideOverlayOnStop = route == .historyOnly || self.cancelledOutputLifecycleID == expectedOverlayLifecycleID || (route == .normal && !wasRewriteMode && !wasCommandMode
-            && !promptTest.isActive && !shouldUseAIOnStop && !self.settings.spokenSendEnabled)
+            && !promptTest.isActive && !shouldUseAIOnStop && !self.settings.spokenSendEnabled && !enterSendRequested)
         DebugLogger.shared.info(
             "Routing decision snapshot | activeMode=\(modeAtStop.rawValue) | rewrite=\(wasRewriteMode) | command=\(wasCommandMode) | overlay=\(NotchContentState.shared.mode.rawValue)",
             source: "ContentView"
@@ -3522,7 +3529,7 @@ struct ContentView: View {
         if shouldTypeExternally {
             let typingTarget = stopSnapshot.map { (pid: $0.target?.pid, shouldRestoreOriginalFocus: true) }
                 ?? self.resolveTypingTargetPID(returnToStartingField: self.settings.returnDictationToStartingField)
-            let spokenSendRequested = spokenSendParse.shouldSend
+            let spokenSendRequested = spokenSendParse.shouldSend || enterSendRequested
             let sendFocus = stopSnapshot == nil ? self.recordingFocusTarget : stopSnapshot?.focusTarget
             let targetMatchesRecordingFocus = typingTarget.pid != nil
                 && typingTarget.pid == sendFocus?.pid
@@ -3531,7 +3538,8 @@ struct ContentView: View {
                 && (sendsExistingDraft || !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 && targetMatchesRecordingFocus
                 && (typingTarget.shouldRestoreOriginalFocus || sendFocus.map { TypingService.isExactFocusTargetActive($0) } == true)
-                && !self.isSpokenSendBlockedApp(appInfo)
+                // A pressed Enter is explicit intent, so it may send in terminals too.
+                && (enterSendRequested || !self.isSpokenSendBlockedApp(appInfo))
             // Dispatch insertion as soon as the destination app is ready; the
             // overlay hides asynchronously after output so it cannot delay paste.
             let focusReady = await self.prepareStoppedDictationDelivery(
@@ -3566,6 +3574,7 @@ struct ContentView: View {
                     toggleStopRequestedAt: toggleStopRequestedAt,
                     preserveTranscriptOnClipboard: shouldCopyToClipboard,
                     stopSnapshot: stopSnapshot,
+                    sendKey: enterSendRequested ? .enter : nil,
                     isOutputValid: { self.cancelledOutputLifecycleID != expectedOverlayLifecycleID }
                 )
                 self.logPipelineCompletion(
@@ -3942,6 +3951,7 @@ struct ContentView: View {
         self.spokenSendArming.reset()
         self.spokenSendCountdownStartedAt = nil
         self.spokenSendLastVoiceActivityAt = ProcessInfo.processInfo.systemUptime
+        self.enterStopSendRequested = false
         self.overlayLifecycleID &+= 1
         NotchContentState.shared.clearAIProcessingFailure()
         NotchContentState.shared.clearTextDeliveryFailure()
@@ -5244,6 +5254,17 @@ struct ContentView: View {
         // Distinguishes suggestion dismissal from recording cancellation.
         self.hotkeyManager?.setCancelCallback {
             self.handleCancelShortcutResult()
+        }
+
+        // Plain Enter during dictation: stop like the stop hotkey, insert, then press Enter.
+        self.hotkeyManager?.setEnterStopSendCallback {
+            guard self.activeRecordingMode == .dictate,
+                  self.processingDictationLifecycleID == nil,
+                  !DictationPromptTestCoordinator.shared.isActive,
+                  self.currentDictationOutputRouteForHotkeyStop().deliversText
+            else { return false }
+            self.enterStopSendRequested = true
+            return true
         }
 
         self.hotkeyManager?.setMeetingRecordingCallback {
