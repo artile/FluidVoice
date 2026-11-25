@@ -2596,6 +2596,7 @@ final class HotkeyShortcutTests: XCTestCase {
         XCTAssertEqual(stops, 0)
     }
 
+    @MainActor
     private func makePrimaryReleaseTestManager(
         asr: ASRService,
         onStart: @escaping () async -> Void,
