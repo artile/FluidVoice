@@ -2509,6 +2509,93 @@ final class HotkeyShortcutTests: XCTestCase {
     }
 
     @MainActor
+    func testEnterStopSendKeyMatchesOnlyPlainReturnAndKeypadEnter() {
+        XCTAssertTrue(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 36, modifiers: []))
+        XCTAssertTrue(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 76, modifiers: []))
+        XCTAssertTrue(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 76, modifiers: [.function]))
+        for modifier in [NSEvent.ModifierFlags.shift, .command, .option, .control] {
+            XCTAssertFalse(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 36, modifiers: modifier))
+            XCTAssertFalse(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 76, modifiers: modifier))
+        }
+        XCTAssertFalse(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 49, modifiers: []))
+        XCTAssertFalse(GlobalHotkeyManager.isEnterStopSendKey(keyCode: 53, modifiers: []))
+    }
+
+    @MainActor
+    func testEnterDuringDictationStopsOnceAndSwallowsItsPress() async throws {
+        let settings = SettingsStore.shared
+        let previousEnabled = settings.enterStopsAndSendsEnabled
+        defer { settings.enterStopsAndSendsEnabled = previousEnabled }
+        settings.enterStopsAndSendsEnabled = true
+
+        let asr = ASRService()
+        asr.isRunning = true
+        defer { asr.isRunning = false }
+        var stops = 0
+        var requests = 0
+        let manager = self.makePrimaryReleaseTestManager(
+            asr: asr,
+            onStart: {},
+            onStop: {
+                stops += 1
+                asr.isRunning = false
+            }
+        )
+        manager.setEnterStopSendCallback {
+            requests += 1
+            return true
+        }
+        let down = try self.primaryReleaseTestEvent(type: .keyDown, keyCode: 36, modifiers: [])
+        let repeatDown = try self.primaryReleaseTestEvent(type: .keyDown, keyCode: 36, modifiers: [])
+        repeatDown.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        let up = try self.primaryReleaseTestEvent(type: .keyUp, keyCode: 36, modifiers: [])
+
+        XCTAssertNil(manager.handleKeyEvent(type: .keyDown, event: down), "Enter that stops dictation must not reach the app")
+        XCTAssertNil(manager.handleKeyEvent(type: .keyDown, event: repeatDown), "Its auto-repeat must be swallowed")
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(stops, 1)
+        XCTAssertNil(manager.handleKeyEvent(type: .keyUp, event: up), "Its release must be swallowed")
+
+        // Not recording any more: Enter is ordinary typing again.
+        XCTAssertNotNil(manager.handleKeyEvent(type: .keyDown, event: down))
+        XCTAssertNotNil(manager.handleKeyEvent(type: .keyUp, event: up))
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(stops, 1)
+    }
+
+    @MainActor
+    func testEnterPassesThroughWhenDisabledModifiedOrRefused() async throws {
+        let settings = SettingsStore.shared
+        let previousEnabled = settings.enterStopsAndSendsEnabled
+        defer { settings.enterStopsAndSendsEnabled = previousEnabled }
+
+        let asr = ASRService()
+        asr.isRunning = true
+        defer { asr.isRunning = false }
+        var stops = 0
+        var accepts = true
+        let manager = self.makePrimaryReleaseTestManager(asr: asr, onStart: {}, onStop: { stops += 1 })
+        manager.setEnterStopSendCallback { accepts }
+        let down = try self.primaryReleaseTestEvent(type: .keyDown, keyCode: 36, modifiers: [])
+        let shiftDown = try self.primaryReleaseTestEvent(type: .keyDown, keyCode: 36, modifiers: .maskShift)
+
+        settings.enterStopsAndSendsEnabled = false
+        XCTAssertNotNil(manager.handleKeyEvent(type: .keyDown, event: down))
+
+        settings.enterStopsAndSendsEnabled = true
+        XCTAssertNotNil(manager.handleKeyEvent(type: .keyDown, event: shiftDown), "Shift+Enter keeps its new-line meaning")
+
+        accepts = false
+        XCTAssertNotNil(manager.handleKeyEvent(type: .keyDown, event: down), "Non-dictation modes refuse the key")
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        XCTAssertEqual(stops, 0)
+    }
+
     private func makePrimaryReleaseTestManager(
         asr: ASRService,
         onStart: @escaping () async -> Void,
