@@ -29,6 +29,7 @@ nonisolated enum MeetingAppRegistry {
         "company.thebrowser.Browser",
         "com.microsoft.edgemac",
         "com.brave.Browser",
+        "com.ardia.browser",
     ]
 
     /// PWA windows report a per-app bundle ID with one of these prefixes. Firefox has no PWA
@@ -97,6 +98,7 @@ nonisolated enum MeetingAppRegistry {
         "company.thebrowser.Browser",
         "com.microsoft.edgemac",
         "com.brave.Browser",
+        "com.ardia.browser",
         "org.mozilla.firefox",
         "com.duckduckgo.macos.browser",
     ]
